@@ -329,27 +329,8 @@ export class BikeGame {
     const wx = WEATHERS[Math.floor(Math.random() * WEATHERS.length)];
     this.cb.onMeta?.({ rider, bike, weather: wx.label });
 
-    this.startCountdown();
-  }
-
-  startCountdown() {
-    this.phase = 'countdown';
-    this.cb.onPhase?.('countdown');
-    let val = 3;
-    this.cb.onCountdown?.(val);
-    clearInterval(this.cdTimer);
-    clearTimeout(this.raceStartTimer);
-    this.cdTimer = setInterval(() => {
-      val--;
-      this.cb.onCountdown?.(Math.max(val, 0));
-      if (val <= 0) {
-        clearInterval(this.cdTimer);
-        this.raceStartTimer = setTimeout(() => {
-          this.cb.onCountdown?.(null);
-          this.beginRace();
-        }, 500);
-      }
-    }, 1000);
+    // No countdown: the ride starts as soon as the bet is placed.
+    this.beginRace();
   }
 
   beginRace() {

@@ -57,8 +57,7 @@ export default function BetSlip({
   const rounds = Math.min(500, Math.max(1, parseInt(auto.rounds, 10) || 1));
   const done = auto.total - auto.left;
 
-  // Phones hide the payouts panel to give the game the screen; the bet button
-  // carries the same numbers instead (see .slip-cta-odds in index.css).
+  // The bet button shows what the pick wins and its chance.
   const chancePct = chance >= 0.1 ? Math.round(chance * 100) : (chance * 100).toFixed(1);
   const odds = <span className="slip-cta-odds"> · wins {money(floorCents(stake * target))} at {fmtMult(target)} · {chancePct}%</span>;
 
@@ -81,7 +80,6 @@ export default function BetSlip({
           <button type="button" role="tab" aria-selected={tab === 'auto'} className={tab === 'auto' ? 'on' : ''}
             onClick={() => setTab('auto')}>Auto{auto.active && <i className="slip-live" aria-label="running" />}</button>
         </div>
-        <span className="slip-balance"><small>Balance</small><b>{money(balance)}</b></span>
       </div>
 
       <BetRow label="Bet 1" tone="a" value={betInput} onChange={setBetInput} onSet={setBet} onHalf={halveBet} onDouble={doubleBet}
@@ -89,25 +87,6 @@ export default function BetSlip({
       <BetRow label="Bet 2" tone="b" value={bet2Input} onChange={setBet2Input} onSet={setBet2} onHalf={halveBet2} onDouble={doubleBet2}
         balance={balance} locked={locked} onKeyDown={keyDown} />
       {overBalance && !locked && <div className="slip-warn">Both bets add up to more than your balance, so they'll be scaled down to fit {money(balance)}.</div>}
-
-      <div className="slip-pred">
-        <div className="slip-pred-head">
-          <span className="slip-label">Predicted landing</span>
-          <label className="slip-pred-value">
-            <input type="number" inputMode="decimal" min={PRED_MIN} max={PRED_MAX} step="5" value={predInput} disabled={locked}
-              aria-label="Predicted landing in meters" onChange={(e) => setPredInput(e.target.value)} onKeyDown={keyDown} />
-            <span>m</span>
-          </label>
-        </div>
-        <input type="range" className="slip-range" min={PRED_MIN} max={PRED_MAX} step="1" disabled={locked}
-          aria-label="Predicted landing slider" value={predClamped}
-          style={{ '--fill': `${predPct}%` }} onChange={(e) => setPredInput(e.target.value)} />
-        <div className="slip-chips">
-          {PRED_CHIPS.filter((v) => v <= PRED_MAX).map((v) => (
-            <button key={v} type="button" disabled={locked} aria-pressed={pred === v} className={pred === v ? 'on' : ''} onClick={() => setPred(v)}>{v}m</button>
-          ))}
-        </div>
-      </div>
 
       {tab === 'auto' && (
         <div className="slip-auto">
@@ -148,19 +127,22 @@ export default function BetSlip({
         </div>
       )}
 
-      <div className="slip-payouts">
-        <span className="slip-label">Land at {predClamped}m or further</span>
-        <div className="slip-payout-row">
-          <div className="slip-payout t-great" title="Your pick's multiplier">
-            <span className="slip-payout-top"><i aria-hidden="true">🏁</i>{fmtMult(target)}</span>
-            <b>{money(floorCents(stake * target))}</b>
-            <small>win on {money(stake)}</small>
-          </div>
-          <div className="slip-payout t-close" title="Chance the crash point reaches your pick">
-            <span className="slip-payout-top"><i aria-hidden="true">🎲</i>Chance</span>
-            <b>{chancePct}%</b>
-            <small>96% RTP</small>
-          </div>
+      <div className="slip-pred">
+        <div className="slip-pred-head">
+          <span className="slip-label">Predicted landing</span>
+          <label className="slip-pred-value">
+            <input type="number" inputMode="decimal" min={PRED_MIN} max={PRED_MAX} step="5" value={predInput} disabled={locked}
+              aria-label="Predicted landing in meters" onChange={(e) => setPredInput(e.target.value)} onKeyDown={keyDown} />
+            <span>m</span>
+          </label>
+        </div>
+        <input type="range" className="slip-range" min={PRED_MIN} max={PRED_MAX} step="1" disabled={locked}
+          aria-label="Predicted landing slider" value={predClamped}
+          style={{ '--fill': `${predPct}%` }} onChange={(e) => setPredInput(e.target.value)} />
+        <div className="slip-chips">
+          {PRED_CHIPS.filter((v) => v <= PRED_MAX).map((v) => (
+            <button key={v} type="button" disabled={locked} aria-pressed={pred === v} className={pred === v ? 'on' : ''} onClick={() => setPred(v)}>{v}m</button>
+          ))}
         </div>
       </div>
 

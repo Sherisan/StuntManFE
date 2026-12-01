@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
-import MainMenu from './MainMenu.jsx';
 import BetSlip from './components/BetSlip.jsx';
-import { SessionCard, RecentRounds, PayoutRules } from './components/InfoPanels.jsx';
+import { SessionCard, BetsPanel, PayoutRules } from './components/InfoPanels.jsx';
+import { useBetFeed } from './game/useBetFeed.js';
 import { BikeGame } from './game/BikeGame.js';
+import { useDemoRide } from './game/useDemoRide.js';
 import { PAYOUT_TIERS, DEFAULT_MAX_MULT, clampPred, targetForPred, landingDist, multAtDist, fmtMult, floorCents } from './game/logic.js';
 import { playWin, playLose, playCountdownBeep, playClick, playBet, gameSfx, unlockAudio, setSoundEnabled, setMusicEnabled } from './game/sound.js';
 import * as api from './api/engine.js';
+import * as demo from './api/demo.js';
 
 const BET_KEY = 'bikeit_bet';
 const PRED_KEY = 'bikeit_pred';
@@ -51,6 +53,10 @@ export default function App() {
   // The balance is the player's real wallet balance and every round is
   // decided and paid by the server; see api/engine.js.
   const [server, setServer] = useState({ status: 'connecting', error: null, info: null });
+  // Real money through the game server, or demo mode (play money in the
+  // browser) when the game is opened without a lobby session, or with ?demo.
+  const backend = useRef(api);
+  const [demoMode, setDemoMode] = useState(false);
   const maxMult = Number(server.info?.maxTarget) || DEFAULT_MAX_MULT;
   const ready = server.status === 'ready';
 
@@ -63,12 +69,24 @@ export default function App() {
   // alongside Bet 1 every round, both riding on the same prediction.
   const [bet2Input, setBet2Input] = useState(() => localStorage.getItem(BET2_KEY) || '10');
   const [phase, setPhase] = useState('idle');
+  // Demo jumps play over the game whenever no bet is in play.
+  const demoRef = useRef(null);
+  useDemoRide(demoRef, phase === 'idle');
   const [history, setHistory] = useState([]);
   const [sessionStats, setSessionStats] = useState({ wagered: 0, returned: 0, wins: 0, rounds: 0, bets: 0 });
   const [streak, setStreak] = useState({ type: null, current: 0, best: 0 });
 
   // ── Mobile single-column layout: which info tab shows under the bet slip ──
-  const [tab, setTab] = useState('stats'); // 'stats' | 'rules'
+  const [tab, setTab] = useState('bets'); // 'bets' | 'stats' | 'rules'
+  const betFeed = useBetFeed();
+  // Multiplier history: the crash points from the bets list, newest first — the
+  // player's own rounds (both bet slips share a round's time) and the
+  // simulated feed's.
+  const crashHistory = [
+    ...history.filter((h, i, arr) => h.crash != null && arr.findIndex((o) => o.time === h.time) === i)
+      .map((h) => ({ key: `m${h.time}`, crash: h.crash, time: h.time, mine: true, won: h.won })),
+    ...betFeed.map((f) => ({ key: f.id, crash: f.crash, time: f.time, mine: false })),
+  ].sort((a, b) => b.time - a.time).slice(0, 24);
 
   // ── Settings (sound/music, bet history, account info, privacy, about) ─────
   const [showSettings, setShowSettings] = useState(false);
@@ -161,7 +179,6 @@ export default function App() {
   const [shaking, setShaking] = useState(false);
   const [bumpKey, setBumpKey] = useState(0);
   const [showRules, setShowRules] = useState(false);
-  const [showMenu, setShowMenu] = useState(true);
 
   // ── Refs mirroring state needed inside imperative callbacks ────────────────
   const balanceRef = useRef(balance);
@@ -254,14 +271,25 @@ export default function App() {
 
   // ── Connect to the game server and load the wallet balance ────────────────
   const refreshBalance = useCallback(async () => {
-    const b = await api.getBalance();
+    const b = await backend.current.getBalance();
     setBalance(Number(b.balance));
   }, []);
   useEffect(() => {
     let alive = true;
     (async () => {
       try {
-        const info = await api.connect();
+        let info;
+        const wantDemo = new URLSearchParams(window.location.search).has('demo');
+        try {
+          if (wantDemo) throw Object.assign(new Error('demo'), { code: 'NO_SESSION' });
+          info = await api.connect();
+        } catch (e) {
+          if (e.code !== 'NO_SESSION') throw e;
+          // No lobby session: play with a demo balance instead
+          backend.current = demo;
+          info = await demo.connect();
+          if (alive) setDemoMode(true);
+        }
         await refreshBalance();
         if (!alive) return;
         setServer({ status: 'ready', error: null, info });
@@ -277,9 +305,8 @@ export default function App() {
   useEffect(() => {
     // Phones repaint the crowd a little less often to save battery; bigger
     // screens get a smoother Mexican wave and idle animation. Idle pacing is
-    // an even divisor of the display rate (30/60) so it never judders. It
-    // starts suspended: the menu (with its own live arena) shows first, so
-    // this engine does no work at all until the player heads for the game.
+    // an even divisor of the display rate (30/60) so it never judders. The
+    // game opens straight onto this view, so it starts drawing at once.
     const narrow = window.matchMedia?.('(max-width: 700px)').matches;
     const game = new BikeGame(canvasRef.current, {
       onMeta: ({ rider, bike }) => setDistLabel(`${rider} · ${bike}`),
@@ -306,10 +333,17 @@ export default function App() {
       onShake: () => { setShaking(false); requestAnimationFrame(() => { setShaking(true); setTimeout(() => setShaking(false), 400); }); },
       onLanded: (dist) => resolveOutcome(dist),
       onSfx: (name, v) => gameSfx(name, v),
-    }, narrow ? { crowdMs: 100, ambientFps: 30, suspended: true, tallSky: true } : { crowdMs: 50, ambientFps: 60, suspended: true, tallSky: true });
+    }, narrow ? { crowdMs: 100, ambientFps: 30, tallSky: true } : { crowdMs: 50, ambientFps: 60, tallSky: true });
     gameRef.current = game;
     return () => { game.destroy(); gameRef.current = null; };
   }, [resolveOutcome]);
+
+  // While the demo jumps play over it, the real game (hidden underneath)
+  // stops drawing, so only one scene animates at a time and the demo stays
+  // smooth. It wakes the moment a bet is placed.
+  const [calm] = useState(() => !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+  const demoActive = phase === 'idle' && !calm;
+  useEffect(() => { gameRef.current?.setSuspended(demoActive); }, [demoActive, resolveOutcome]);
 
   // Tell the engine where the distance panel sits over the canvas, so the
   // dragon, the birds, the moon and the fireworks keep out from behind it.
@@ -331,7 +365,6 @@ export default function App() {
 
   // The menu runs its own live arena, so the (hidden) game canvas behind it
   // stops rendering until the player leaves the menu.
-  useEffect(() => { gameRef.current?.setSuspended(showMenu); }, [showMenu]);
 
   // ── Persist bet/prediction across sessions ──────────────────────────────────
   useEffect(() => { localStorage.setItem(BET_KEY, betInput); }, [betInput]);
@@ -463,7 +496,7 @@ export default function App() {
 
     let res;
     try {
-      res = await api.play(stakeTotal, target);
+      res = await backend.current.play(stakeTotal, target);
     } catch (e) {
       setPhase('idle');
       setStatusMsg(e.message);
@@ -586,18 +619,6 @@ export default function App() {
 
   return (
     <div className="phone-frame">
-      {showMenu && (
-        <MainMenu
-          balance={balance}
-          streak={streak}
-          onPlay={() => setShowMenu(false)}
-          onAutoBet={() => setShowMenu(false)}
-          onPrepare={() => gameRef.current?.setSuspended(false)}
-          onRules={() => setShowRules(true)}
-          onHistory={() => { setShowSettings(true); setSettingsPage('history'); }}
-          onSettings={() => setShowSettings(true)}
-        />
-      )}
       <div className="app" ref={appRef}>
         <header>
           <div className="logo"><span className="spark">⚡</span><span className="logo-word">BIKE <b>IT</b></span></div>
@@ -608,10 +629,11 @@ export default function App() {
               <path d="M12 6v2M12 16v2" />
             </svg>
             <div className="balance bump" key={bumpKey}>R{balance.toFixed(2)}</div>
+            {demoMode && <span className="demo-badge" title="Demo mode: play money. Refresh to reset the balance. Open the game from the lobby to play for real.">DEMO</span>}
           </div>
-          <button type="button" className="icon-btn settings-gear" aria-label="Settings" onClick={() => setShowSettings(true)}>
-            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-              <path d="M4 7h10M18 7h2M4 17h4M12 17h8" /><circle cx="16" cy="7" r="2.2" /><circle cx="10" cy="17" r="2.2" />
+          <button type="button" className="menu-btn" aria-label="Menu" onClick={() => setShowSettings(true)}>
+            <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round">
+              <path d="M4 6.5h16M4 12h16M4 17.5h16" />
             </svg>
           </button>
         </header>
@@ -621,12 +643,20 @@ export default function App() {
               live in the Session / Payout rules tabs under the bet slip. */}
           <aside className="side-panel side-left">
             <SessionCard streak={streak} stats={sessionStats} />
-            <RecentRounds history={history} />
-            <PayoutRules onInfo={() => setShowRules(true)} />
+            <BetsPanel history={history} feed={betFeed} />
           </aside>
 
           <div className={`game-wrap${shaking ? ' shake' : ''}`}>
             <canvas id="gameCanvas" ref={canvasRef} />
+            {/* Multiplier history: the crash point of each of the player's rounds, newest first */}
+            <div className="mult-history" aria-label="Recent crash points">
+              {crashHistory.length === 0
+                ? <span className="mh-pill is-empty">No rounds yet</span>
+                : crashHistory.map((r) => (
+                  <span key={r.key} className={'mh-pill ' + (r.crash >= 10 ? 'is-top' : r.crash >= 2 ? 'is-mid' : 'is-low') + (r.mine ? ' is-mine' : '')} title={r.mine ? (r.won ? 'Your round: won' : 'Your round: lost') : 'Simulated player'}>{fmtMult(r.crash)}</span>
+                ))}
+            </div>
+            <canvas className={`demo-canvas${phase === 'idle' ? '' : ' is-off'}`} ref={demoRef} aria-hidden="true" />
 
             <div className="hud">
               <div className="dist-panel">
@@ -691,16 +721,22 @@ export default function App() {
               }}
             />
 
+            {/* Desktop: the payout rules under the bet slip */}
+            <div className="desktop-only side-rules"><PayoutRules onInfo={() => setShowRules(true)} /></div>
+
             {/* Mobile only: the info panels, tabbed, under the slip (inside
                 this column so a landscape phone scrolls them together). */}
             <nav className="tab-bar mobile-only" aria-label="Round info">
+              <button type="button" className={tab === 'bets' ? 'active' : ''} aria-pressed={tab === 'bets'} onClick={() => setTab('bets')}>Bets</button>
               <button type="button" className={tab === 'stats' ? 'active' : ''} aria-pressed={tab === 'stats'} onClick={() => setTab('stats')}>Session</button>
               <button type="button" className={tab === 'rules' ? 'active' : ''} aria-pressed={tab === 'rules'} onClick={() => setTab('rules')}>Payout rules</button>
             </nav>
             <div className="tab-panel mobile-only">
+              <div className={`tab-section${tab === 'bets' ? ' tab-active' : ''}`}>
+                <BetsPanel history={history} feed={betFeed} />
+              </div>
               <div className={`tab-section${tab === 'stats' ? ' tab-active' : ''}`}>
                 <SessionCard streak={streak} stats={sessionStats} />
-                <RecentRounds history={history} />
               </div>
               <div className={`tab-section${tab === 'rules' ? ' tab-active' : ''}`}>
                 <PayoutRules onInfo={() => setShowRules(true)} />
@@ -795,11 +831,11 @@ export default function App() {
       )}
 
       {showSettings && (
-        <div className="modal-overlay" onClick={closeSettings}>
+        <div className="modal-overlay is-drawer" onClick={closeSettings}>
           <div className="modal-box settings-box" onClick={e => e.stopPropagation()}>
             {!settingsPage ? (
               <>
-                <h3>⚙ Settings</h3>
+                <h3>Menu</h3>
                 <div className="settings-list">
                   <button type="button" className="settings-item" onClick={() => setSettingsPage('sound')}>
                     <span className="si-icon">🔊</span><span className="si-label">Sound &amp; Music</span><span className="si-chev">›</span>
